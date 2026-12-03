@@ -1,3 +1,25 @@
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Environnement virtuel
+.venv/
+venv/
+
+# Modeles et poids (trop lourds pour GitHub)
+*.pt
+*.pth
+*.pth.tar
+pretrained_weigths/
+
+# Videos et sorties de test
+*.mp4
+*.avi
+*.mov
+video_test/
+test_full_hi_thr05/
+test/*_overlay.mp4
+
+# Divers
+.DS_Store
+Thumbs.db
