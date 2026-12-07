@@ -35,8 +35,10 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from balle import Balle
+from filtrer_ball import charger_homographie_court, filtrer_balles
 from match import calculer_score_sur_liste
 
 R_BAS = 1.0          # en dessous : rebond
@@ -191,11 +193,11 @@ MAX_ECART_DOUBLE_REBOND_S = 1.5  # secondes : écart max entre deux rebonds cons
 MIN_ECART_DOUBLE_REBOND_S = 0.25  # écart minimal réaliste entre deux rebonds distincts
 FENETRE_FRAPPE_APRES_CACHE_S = 0.35  # si une frappe suit un rebond caché trop vite, ce n'est pas un 2e rebond
 
-# bornes plausibles de la projection au sol (mètres) : au-delà, c'est une volée mal projetée
-Y_MIN_PLAUSIBLE_M = -12.0
-Y_MAX_PLAUSIBLE_M = LONGUEUR + 4.0       # 27.77 m : garde les vraies sorties (~25 m), filtre l'extrême
-X_MIN_PLAUSIBLE_M = -3.0
-X_MAX_PLAUSIBLE_M = 16.0
+# bornes plausibles de la projection au sol (mètres) : au-delà, c'est une volée ou balle haute mal projetée
+Y_MIN_PLAUSIBLE_M = -4.5
+Y_MAX_PLAUSIBLE_M = LONGUEUR + 1.5      # 25.27 m : garde les sorties réalistes, filtre les lobs/volées lointaines
+X_MIN_PLAUSIBLE_M = -1.5
+X_MAX_PLAUSIBLE_M = LARGEUR_DOUBLE + 1.5
 
 
 def filtrer_volee_projection_aberrante(classes):
@@ -237,11 +239,9 @@ def _rebond_cache_suspect_avant_frappe(cl, b, fps,
 
 
 def detecter_doubles_rebonds(classes, fps, max_ecart_s=MAX_ECART_DOUBLE_REBOND_S,
-                             min_ecart_s=MIN_ECART_DOUBLE_REBOND_S):
-    """Détecte les doubles rebonds (deux rebonds consécutifs du même côté dans un délai court).
-    Dans tous les cas (deuxième rebond dedans, limite ou dehors), le deuxième rebond est une faute.
-    Retourne une liste de résumés et enrichit chaque événement concerné.
-    """
+                             min_ecart_s=0.60):
+    """Détecte les doubles rebonds visibles (deux rebonds consécutifs du même côté
+    dans un délai court, hors côté lointain où la distinction frappe/rebond est ambiguë)."""
     cl = sorted(classes, key=lambda c: c["image"])
     for c in cl:
         c.setdefault("double_rebond", False)
@@ -249,10 +249,21 @@ def detecter_doubles_rebonds(classes, fps, max_ecart_s=MAX_ECART_DOUBLE_REBOND_S
         c.setdefault("motif_faute", None)
 
     doubles = []
-    for i, (a, b) in enumerate(zip(cl[:-1], cl[1:])):
-        if a["type"] == "rebond" and b["type"] == "rebond" and a["cote"] == b["cote"]:
+    for a, b in zip(cl[:-1], cl[1:]):
+        if a.get("cote") == "lointain" or b.get("cote") == "lointain":
+            continue
+        est_rebond_a = (
+            a.get("type") == "rebond"
+            and (a.get("evt") or {}).get("type") != "frappe"
+            and "frappe" not in (a.get("fiabilite") or "")
+        )
+        est_rebond_b = (
+            b.get("type") == "rebond"
+            and (b.get("evt") or {}).get("type") != "frappe"
+            and "frappe" not in (b.get("fiabilite") or "")
+        )
+        if est_rebond_a and est_rebond_b and a["cote"] == b["cote"]:
             dt_s = (b["image"] - a["image"]) / fps
-            # Vérifie qu'aucune frappe ne s'est glissée entre a et b
             frappe_entre = any(
                 ev.get("type") in ("frappe", "frappe_en_air")
                 and a["image"] < ev["image"] < b["image"]
@@ -260,7 +271,6 @@ def detecter_doubles_rebonds(classes, fps, max_ecart_s=MAX_ECART_DOUBLE_REBOND_S
             )
             if min_ecart_s <= dt_s <= max_ecart_s and not frappe_entre:
                 if a.get("cache") or b.get("cache"):
-                    # rebond estimé dans un trou : signalé, mais pas de faute
                     a["double_rebond_a_verifier"] = True
                     b["double_rebond_a_verifier"] = True
                     continue
@@ -282,6 +292,116 @@ def detecter_doubles_rebonds(classes, fps, max_ecart_s=MAX_ECART_DOUBLE_REBOND_S
                 })
 
     return doubles
+
+
+def detecter_double_rebond_sol(classes, df_ball, fps, max_s=1.5, min_s=0.25,
+                               hauteur_px=1080.0):
+    """Détecte un second contact au sol amorti après un rebond : max local de y
+    (point bas de la trajectoire) suivi d'une remontée, sans frappe intermédiaire.
+    La cassure de vitesse est trop faible pour detecter_rebonds, d'où ce scan direct."""
+    if df_ball is None or df_ball.empty:
+        return []
+    vis = df_ball[df_ball["visible"] == 1].sort_values("frame").reset_index(drop=True)
+    fr = vis["frame"].to_numpy()
+    xs = vis["x"].to_numpy()
+    ys = vis["y"].to_numpy()
+    if len(fr) < 5:
+        return []
+
+    frames_frappe = [float(c["image"]) for c in classes if "frappe" in c.get("type", "")]
+    out = []
+    for c in classes:
+        if c.get("type") != "rebond" or c.get("double_rebond"):
+            continue
+        if (c.get("evt") or {}).get("type") == "frappe" or "frappe" in (c.get("fiabilite") or ""):
+            continue
+        # Le 1er événement doit être un vrai contact au sol : pas de forte
+        # accélération horizontale après (signature d'une frappe mal classée,
+        # ex. impact de service), et pas de rebond caché/estimé.
+        ev0 = c.get("evt") or {}
+        vx_av0 = ev0.get("vx_avant")
+        vx_ap0 = ev0.get("vx_apres")
+        if _fini(vx_av0) and _fini(vx_ap0) and abs(vx_ap0) > abs(vx_av0) + 8.0:
+            continue
+        if c.get("cache"):
+            continue
+        if _fini(c.get("rapport")) and c["rapport"] >= R_HAUT:
+            continue
+        # Si le 1er rebond est déjà dehors, c'est une faute simple, pas un double rebond
+        terrain0 = c.get("terrain")
+        if isinstance(terrain0, dict) and terrain0.get("verdict") == "dehors":
+            continue
+        f0 = float(c["image"])
+        idx = np.where((fr > f0 + min_s * fps) & (fr <= f0 + max_s * fps))[0]
+        if len(idx) < 5:
+            continue
+        wy = ys[idx]
+        wf = fr[idx]
+        for k in range(2, len(wy) - 2):
+            # max local de y = contact au sol (la balle est au plus bas de l'image)
+            if not (wy[k] >= wy[k - 1] and wy[k] >= wy[k + 1] and wy[k] > wy[k - 2] and wy[k] > wy[k + 2]):
+                continue
+            f2 = float(wf[k])
+            if any(f0 < ff <= f2 + 3.0 for ff in frames_frappe):
+                break
+            # la balle doit repartir vers le haut (y diminue) d'au moins 2 px
+            apres = wy[k + 1:min(len(wy), k + 7)]
+            if not (len(apres) and (wy[k] - float(apres.min())) >= 2.0):
+                continue
+            # double rebond = la balle reste près du sol entre les deux contacts :
+            # elle ne doit pas être remontée haut (sinon c'est le prochain coup)
+            y_max_sol = float(wy[:k + 1].min())
+            if wy[k] - y_max_sol > 60.0:
+                continue
+            # et elle arrive doucement au second contact : une balle rapide
+            # vient d'être frappée (frappe non détectée), pas d'un double rebond
+            j = np.where((fr >= f2 - 4) & (fr <= f2 - 1))[0]
+            if len(j) >= 2:
+                dt_a = float(fr[j[-1]] - fr[j[0]])
+                if dt_a > 0:
+                    v_arr = float(np.hypot(
+                        (xs[j[-1]] - xs[j[0]]) / dt_a,
+                        (ys[j[-1]] - ys[j[0]]) / dt_a))
+                    if v_arr > 15.0:
+                        break
+            c["double_rebond"] = True
+            c["faute_point"] = True
+            c["motif_faute"] = "double rebond (second contact amorti)"
+            out.append({
+                "cote": c.get("cote"),
+                "rebond_1": f0,
+                "rebond_2": f2,
+                "rebond_2_visible": True,
+                "ecart_s": round((f2 - f0) / fps, 2),
+                "amorti": True,
+                "faute": True,
+            })
+            break
+        else:
+            # Pas de second contact visible : si la balle sort vers le bas de l'image
+            # en roulement (y croissant, jamais de remontée > 20 px, jusqu'au bord
+            # ou fin des détections) sans frappe intermédiaire, le second rebond
+            # s'est produit hors champ -> double rebond.
+            y0 = float(ys[idx][0])
+            if float(wy[-1]) < 0.72 * hauteur_px:
+                continue
+            if float(wy.min()) < y0 - 20.0:
+                continue  # la balle est remontée : ce n'est pas une sortie en roulette
+            if any(f0 < ff <= float(wf[-1]) + 3.0 for ff in frames_frappe):
+                continue
+            c["double_rebond"] = True
+            c["faute_point"] = True
+            c["motif_faute"] = "double rebond (sortie hors champ)"
+            out.append({
+                "cote": c.get("cote"),
+                "rebond_1": f0,
+                "rebond_2": None,
+                "rebond_2_visible": False,
+                "ecart_s": round((float(wf[-1]) - f0) / fps, 2),
+                "hors_champ": True,
+                "faute": True,
+            })
+    return out
 
 
 # ---------------------------------------------------------------- court et verdict
@@ -462,8 +582,8 @@ def verifier_rebond_sans_frappe_sortie_champ(
             max_frame is not None and ((max_frame - c["image"]) / fps) <= max_fin_s
         )
 
-        # Uniquement depuis le côté 'proche' : si un rebond proche est suivi d'un
-        # événement côté 'lointain' sans frappe proche détectée entre les deux
+        # Uniquement depuis le côté 'proche' : si un rebond proche est suivi très vite
+        # d'un événement côté 'lointain' sans frappe proche et près du bord
         reprise_autre_cote_sans_frappe = False
         if (
             c.get("cote") == "proche"
@@ -471,7 +591,7 @@ def verifier_rebond_sans_frappe_sortie_champ(
             and suivant.get("cote") == "lointain"
         ):
             dt_s = (suivant["image"] - c["image"]) / fps
-            if 0.35 <= dt_s <= max_delai_reprise_s:
+            if 0.35 <= dt_s <= max_delai_reprise_s and sortie_bord:
                 reprise_autre_cote_sans_frappe = True
 
         if (sortie_bord and (fin_proche_clip or suivant is None)) or reprise_autre_cote_sans_frappe:
@@ -520,11 +640,228 @@ def resolution_auto(csv_path, court_json=None):
 
 
 # ---------------------------------------------------------------- assemblage
+def _a_deja_frappe_entre(classes, f_debut, f_fin):
+    """Retourne True si une 'frappe' existe déjà strictement entre f_debut et f_fin."""
+    for c in classes:
+        if c.get("type") == "frappe":
+            fr = c.get("image", -1)
+            if f_debut < fr < f_fin:
+                return True
+    return False
+
+
+def detecter_frappe_amortie_entre(df_ball, f_debut, f_fin, fps=30.0, cote="lointain", y_split=None):
+    """Cherche une frappe amortie / courte uniquement quand aucune frappe normale
+    n'a été détectée entre f_debut et f_fin."""
+    if df_ball is None or df_ball.empty:
+        return None
+
+    vis = df_ball[df_ball["visible"] == 1].sort_values("frame").reset_index(drop=True)
+    seg = vis[(vis["frame"] > f_debut) & (vis["frame"] < f_fin)].copy()
+    if len(seg) < 5:
+        return None
+
+    seg["dt"] = seg["frame"].diff()
+    seg["dx"] = seg["x"].diff()
+    seg["dy"] = seg["y"].diff()
+    seg["vx"] = seg["dx"] / seg["dt"]
+    seg["vy"] = seg["dy"] / seg["dt"]
+    seg["v"] = np.hypot(seg["vx"], seg["vy"])
+
+    meilleur = None
+    rows = seg.reset_index(drop=True)
+    for i in range(2, len(rows) - 2):
+        r = rows.iloc[i]
+        fr = float(r["frame"])
+        if (fr - f_debut) / fps < 0.25 or (f_fin - fr) / fps < 0.25:
+            continue
+        if cote == "lointain" and y_split is not None and float(r["y"]) >= y_split:
+            continue
+
+        av = rows.iloc[max(0, i - 2):i]
+        ap = rows.iloc[i + 1:min(len(rows), i + 3)]
+        if av.empty or ap.empty:
+            continue
+
+        vx_av = float(av["vx"].mean())
+        vx_ap = float(ap["vx"].mean())
+        vy_av = float(av["vy"].mean())
+        vy_ap = float(ap["vy"].mean())
+        v_av = float(av["v"].mean())
+        v_ap = float(ap["v"].mean())
+
+        if not (np.isfinite(vx_av) and np.isfinite(vx_ap) and np.isfinite(v_av) and np.isfinite(v_ap)):
+            continue
+
+        # Amortie : vitesse modérée/ralentie après l'impact
+        amortie_lente = v_ap < 15.0 and v_ap <= v_av * 1.05
+
+        # Chute ou inversion de vx, ou inflexion verticale marquée
+        chute_ou_inversion_vx = (
+            (vx_av * vx_ap <= 0 and (abs(vx_av) > 1.0 or abs(vx_ap) > 1.0))
+            or (abs(vx_av) > 1.5 and abs(vx_ap) < 0.35 * abs(vx_av))
+        )
+        inflexion_vy = abs(vy_ap - vy_av) > 7.0
+
+        # La balle descend doucement avant la touche et ne repart pas vers le haut
+        descente_douce = -10.0 < vy_av < -2.0
+        amortie_verticale = -7.0 <= vy_ap <= 1.0
+
+        if (amortie_lente and (chute_ou_inversion_vx or inflexion_vy)
+                and descente_douce and amortie_verticale):
+            score = abs(vx_av - vx_ap) + abs(vy_ap - vy_av) * 0.5
+            if meilleur is None or score > meilleur[0]:
+                meilleur = (score, fr, float(r["x"]), float(r["y"]), vx_av, vy_av, vx_ap, vy_ap)
+
+    if meilleur is None:
+        return None
+
+    _, f_hit, x_px, y_px, vx_av, vy_av, vx_ap, vy_ap = meilleur
+    return {
+        "image": f_hit,
+        "t": f_hit / fps,
+        "cote": cote,
+        "type": "frappe",
+        "rapport": 1.0,
+        "fiabilite": "mesuré (frappe amortie)",
+        "raison": "amortie détectée en secours (pas de frappe normale)",
+        "terrain": None,
+        "evt": {
+            "frame": f_hit,
+            "x": x_px,
+            "y": y_px,
+            "vx_avant": vx_av,
+            "vy_avant": vy_av,
+            "vx_apres": vx_ap,
+            "vy_apres": vy_ap,
+        },
+    }
+
+
+def _estimer_vy_autour(df_ball, frame_evt, fps=30.0, fenetre_s=0.12):
+    """Calcule la vitesse verticale moyenne avant et après frame_evt en px/frame."""
+    if df_ball is None or df_ball.empty:
+        return None, None
+    vis = df_ball[df_ball["visible"] == 1].sort_values("frame").reset_index(drop=True)
+    df_w = max(2, int(round(fenetre_s * fps)))
+
+    av = vis[(vis["frame"] >= frame_evt - df_w * 2) & (vis["frame"] <= frame_evt - 1)]
+    ap = vis[(vis["frame"] >= frame_evt + 1) & (vis["frame"] <= frame_evt + df_w * 2)]
+
+    vy_av = None
+    vy_ap = None
+    if len(av) >= 2:
+        dt = float(av["frame"].iloc[-1] - av["frame"].iloc[0])
+        if dt > 0:
+            vy_av = float(av["y"].iloc[-1] - av["y"].iloc[0]) / dt
+    if len(ap) >= 2:
+        dt = float(ap["frame"].iloc[-1] - ap["frame"].iloc[0])
+        if dt > 0:
+            vy_ap = float(ap["y"].iloc[-1] - ap["y"].iloc[0]) / dt
+    return vy_av, vy_ap
+
+
+def corriger_cotes_par_trajectoire(classes, df_ball=None, fps=30.0, y_filet=11.885):
+    """Corrige les côtés incohérents d'après la trajectoire (vy) et la position Y
+    relative au filet, en préservant les retombées au filet du même camp."""
+    if not classes:
+        return classes
+
+    evts = sorted(classes, key=lambda c: c["image"])
+    for i, ev in enumerate(evts):
+        etype = ev.get("type", "")
+        cote_actuel = ev.get("cote")
+        fr = float(ev.get("image", 0.0))
+
+        # 1. Cas d'une frappe : vérifier la cohérence avec l'événement précédent / suivant
+        if "frappe" in etype:
+            prev_ev = evts[i - 1] if i > 0 else None
+            next_ev = evts[i + 1] if i + 1 < len(evts) else None
+            vy_av, vy_ap = _estimer_vy_autour(df_ball, fr, fps=fps)
+
+            # Si le rebond juste avant était côté 'proche' et qu'il n'y a pas eu de frappe adverse,
+            # la frappe suivante vient du camp 'lointain' (balle montant vers le haut, vy_av < 0)
+            if prev_ev and prev_ev.get("type") == "rebond" and prev_ev.get("cote") == "proche":
+                if vy_av is not None and vy_av < -1.5 and cote_actuel == "proche":
+                    ev["cote"] = "lointain"
+                    ev["raison"] = (ev.get("raison") or "") + " | corrigé côté par trajectoire (montée)"
+
+            # Si la frappe est collée à une autre frappe du même camp (< 0.35 s)
+            if prev_ev and "frappe" in prev_ev.get("type", "") and cote_actuel == prev_ev.get("cote"):
+                if (fr - prev_ev["image"]) / fps < 0.35:
+                    if vy_ap is not None and abs(vy_ap) > 2.0:
+                        ev["cote"] = "proche" if vy_ap > 0 else "lointain"
+
+        # 2. Cas d'un rebond : vérifier Y par rapport au filet, hors zone filet étroite
+        elif etype == "rebond":
+            y_m = None
+            terrain = ev.get("terrain")
+            if isinstance(terrain, dict):
+                y_m = terrain.get("Y")
+            if y_m is None and isinstance(ev.get("evt"), dict):
+                y_m = ev["evt"].get("Y")
+            if y_m is not None:
+                y_m = float(y_m)
+                # Zone proche du filet (±0.35 m) : garder le côté si c'est une faute de filet
+                # après une frappe du même camp (ex. 1255.6 à Y=11.93 m après frappe lointain)
+                dans_zone_filet = abs(y_m - y_filet) <= 0.35
+                prev_frappe = None
+                for j in range(i - 1, -1, -1):
+                    if "frappe" in evts[j].get("type", ""):
+                        prev_frappe = evts[j]
+                        break
+
+                faute_filet_meme_camp = (
+                    dans_zone_filet
+                    and prev_frappe is not None
+                    and prev_frappe.get("cote") == cote_actuel
+                    and (fr - prev_frappe["image"]) / fps < 2.0
+                )
+
+                if not faute_filet_meme_camp:
+                    cote_geo = "lointain" if y_m < y_filet else "proche"
+                    if cote_actuel != cote_geo:
+                        ev["cote"] = cote_geo
+                        ev["raison"] = (ev.get("raison") or "") + f" | corrigé côté par Y={y_m:.2f}m"
+
+    return evts
+
+
 def separer(evenements, fps, y_split=520.0, court=None, simple=True, marge=MARGE_M,
             max_ecart_double_s=MAX_ECART_DOUBLE_REBOND_S, balle=None,
             largeur_px=LARGEUR_IMAGE_PX, hauteur_px=HAUTEUR_IMAGE_PX):
     """evenements : sortie de Balle.detecter_rebonds. Retourne (liste classée, alertes, doubles)."""
     classes = [classer(e, fps, y_split) for e in sorted(evenements, key=lambda e: e["frame"])]
+    # Reclasse en 'frappe' les événements côté 'lointain' qui arrivent après un
+    # rebond 'proche' ou qui montrent une reprise/cassure nette (ex. 528.4)
+    for idx, c in enumerate(classes):
+        if c["type"] == "rebond" and c["cote"] == "lointain":
+            ev = c["evt"]
+            vx_av = ev.get("vx_avant", 0.0) or 0.0
+            vx_ap = ev.get("vx_apres", 0.0) or 0.0
+            vy_ap = ev.get("vy_apres")
+            prev = classes[idx - 1] if idx > 0 else None
+            suit_rebond_proche = (
+                prev is not None
+                and prev.get("cote") == "proche"
+                and prev.get("type") == "rebond"
+                and 0.25 <= ((c["image"] - prev["image"]) / fps) <= 1.5
+            )
+            inversion_x = (
+                (vx_av * vx_ap < 0) and abs(vx_av) > 1.5 and abs(vx_ap) > 1.5
+            )
+            reprise_lointain = _fini(vy_ap) and vy_ap < -4.0
+            # Rebond "mou" : la balle change à peine de direction verticalement
+            # (|vy| < 5 des deux côtés) — signature d'une frappe, pas d'un vrai rebond.
+            vy_av = ev.get("vy_avant")
+            rebond_mou = (
+                _fini(vy_av) and _fini(vy_ap)
+                and abs(vy_av) < 5.0 and abs(vy_ap) < 5.0
+            )
+            if (suit_rebond_proche and (inversion_x or reprise_lointain)) or rebond_mou:
+                c["type"] = "frappe"
+                c["fiabilite"] = "mesuré (frappe lointain)"
+                c["raison"] = "frappe / reprise côté lointain après échange"
     for c in classes:
         if c["type"] in ("rebond", "incertain") and (
             classifier_evenement(c["evt"], cote_val=c["cote"]) == "frappe"
@@ -559,15 +896,49 @@ def separer(evenements, fps, y_split=520.0, court=None, simple=True, marge=MARGE
             c["type"] = "frappe"
             c["fiabilite"] = "mesuré (reprise / frappe)"
             c["raison"] = "reprise nette après vitesse avant faible"
+
+    df_ball = None
+    if balle is not None and hasattr(balle, "frames"):
+        df_ball = pd.DataFrame({
+            "frame": balle.frames.astype(int),
+            "x": balle.x.astype(float),
+            "y": balle.y.astype(float),
+            "visible": 1,
+        })
+
+    # Secours : frappe amortie manquée entre deux événements espacés sans frappe
+    if df_ball is not None:
+        cl0 = sorted(classes, key=lambda c: c["image"])
+        ajouts = []
+        for a, b in zip(cl0[:-1], cl0[1:]):
+            ecart_s = (b["image"] - a["image"]) / fps
+            if not (0.45 <= ecart_s <= 2.0):
+                continue
+            if a.get("type") != "rebond" or b.get("type") != "rebond":
+                continue
+            if _a_deja_frappe_entre(classes, a["image"], b["image"]):
+                continue
+            r = detecter_frappe_amortie_entre(
+                df_ball, a["image"], b["image"], fps=fps,
+                cote="lointain", y_split=y_split)
+            if r is not None:
+                r.setdefault("cache", None)
+                r.setdefault("plage", None)
+                ajouts.append(r)
+        classes.extend(ajouts)
+        classes.sort(key=lambda c: c["image"])
+
     if court is not None:
         for c in classes:
             c["terrain"] = verdict_terrain(court, c, simple, marge) if c["type"] == "rebond" else None
         filtrer_volee_projection_aberrante(classes)
+    classes = corriger_cotes_par_trajectoire(classes, df_ball=df_ball, fps=fps)
     verifier_rebond_sans_frappe_sortie_champ(
         classes, fps, balle,
         largeur_px=largeur_px, hauteur_px=hauteur_px,
         marge_px=0.037 * hauteur_px)     # 40 px pour 1080, proportionnel ensuite
     doubles = detecter_doubles_rebonds(classes, fps, max_ecart_double_s)
+    doubles += detecter_double_rebond_sol(classes, df_ball, fps, hauteur_px=hauteur_px)
     return classes, alertes_alternance(classes), doubles
 
 
@@ -582,7 +953,14 @@ def main():
     ap.add_argument("--marge", type=float, default=MARGE_M)
     args = ap.parse_args()
 
-    balle = Balle.from_csv(args.csv, fps=args.fps)
+    df_raw = pd.read_csv(args.csv)
+    df_raw = filtrer_balles(df_raw, H_px2m=charger_homographie_court(args.court), v_max_px=140.0)
+    vis = df_raw[(df_raw["visible"] == 1) & df_raw["x"].notna() & df_raw["y"].notna()]
+    if "source" in vis.columns:
+        vis = vis[vis["source"].astype(str) != "interp"]
+    balle = Balle(vis["frame"].astype(int).tolist(),
+                  vis["x"].astype(float).tolist(),
+                  vis["y"].astype(float).tolist(), fps=args.fps)
     # continuite_x=False et ecart_min=3 : on garde tous les événements, une frappe toute proche
     # d'un rebond ne doit pas le masquer
     evts = balle.detecter_rebonds(cache=args.cache, min_z=4, continuite_x=False, ecart_min=3)
@@ -614,15 +992,12 @@ def main():
         print(ligne)
         if c["plage"]:
             print(f"{'':>8}-> rebond caché : instant estimé entre les images {c['plage'][0]:.1f} et {c['plage'][1]:.1f}")
-    print("\nALERTES :" if alertes else "\nAucune alerte d'alternance.")
-    for a in alertes:
-        print("  -", a)
-
     if doubles:
         print("\nDOUBLES REBONDS (faute au 2e rebond) :")
         for d in doubles:
-            print(f"  - images {d['rebond_1']:.0f} et {d['rebond_2']:.0f} : côté {d['cote']}, "
-                  f"écart {d['ecart_s']} s, terrain 2e rebond : {d['terrain_rebond_2']}")
+            r2 = f"{d['rebond_2']:.0f}" if d.get("rebond_2") is not None else "hors champ"
+            print(f"  - images {d['rebond_1']:.0f} et {r2} : côté {d['cote']}, "
+                  f"écart {d['ecart_s']} s, terrain 2e rebond : {d.get('terrain_rebond_2')}")
 
     non_visibles = [c for c in classes if c.get("rebond_2_non_visible")]
     if non_visibles:
@@ -633,7 +1008,7 @@ def main():
                 f" : {c['terrain']['verdict']}"
             )
 
-    calculer_score_sur_liste(classes)
+    calculer_score_sur_liste(classes, fps=args.fps)
 
 
 

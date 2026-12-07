@@ -164,6 +164,9 @@ def main():
     ap.add_argument("--max-frames", type=int, default=0, help="0 = toute la vidéo")
     ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     ap.add_argument("--trail", type=int, default=12, help="longueur de la traînée")
+    ap.add_argument("--court", default=None,
+                    help="court.json pour filtrer les détections aberrantes "
+                         "(défaut : <repo>/court.json s'il existe)")
     args = ap.parse_args()
     SCORE_THRESHOLD = args.score_threshold
 
@@ -251,6 +254,24 @@ def main():
     n_vis = sum(t[2] for t in track)
     print(f"CSV : {csv_path}  (balle retenue sur {n_vis}/{n_read} frames, "
           f"{100*n_vis/max(n_read,1):.1f} % ; ce n'est PAS une mesure de précision)")
+
+    # ---- filtrage des détections aberrantes (sauts tracker, balle hors terrain,
+    #      micro-clusters isolés type ramasseur) ---------------------------------
+    court_json = args.court or osp.join(args.repo, "court.json")
+    if osp.exists(court_json):
+        try:
+            import sys
+            sys.path.insert(0, osp.join(args.repo, "models"))
+            import pandas as pd
+            from filtrer_ball import charger_homographie_court, filtrer_balles
+            df_csv = pd.read_csv(csv_path)
+            df_csv = filtrer_balles(
+                df_csv, H_px2m=charger_homographie_court(court_json), v_max_px=140.0)
+            df_csv.to_csv(csv_path, index=False)
+            n_vis_filtre = int((df_csv["visible"] == 1).sum())
+            print(f"Filtrage : {n_vis - n_vis_filtre} détections aberrantes masquées")
+        except Exception as e:
+            print(f"Filtrage ignoré : {e}")
 
     # ---- vidéo de contrôle -----------------------------------------------------
     cap = cv2.VideoCapture(args.video)

@@ -30,12 +30,16 @@ def attribuer_point(classes):
 
 POINTS_TENNIS = [0, 15, 30, 40]
 
-def calculer_score_sur_liste(liste_evenements, pts_bruts=None):
+def calculer_score_sur_liste(liste_evenements, pts_bruts=None, fps=30.0,
+                             ecart_min_points_s=1.5):
     """1 point par double rebond (faute_point) ou par balle dehors, dans les deux sens.
-       Ne recalcule rien : lit ce que separation.py a décidé."""
+       Ne recalcule rien : lit ce que separation.py a décidé.
+       ecart_min_points_s : deux points réels ne peuvent pas se suivre plus vite
+       (évite de compter les 'rebonds' de fin de jeu / arrêt de jeu)."""
     pts = {"proche": 0, "lointain": 0} if pts_bruts is None else dict(pts_bruts)
     adv = {"proche": "lointain", "lointain": "proche"}
     hist = []
+    derniere_image = None
     for ev in sorted(liste_evenements, key=lambda e: e["image"]):
         if ev.get("type") != "rebond":
             continue
@@ -47,6 +51,9 @@ def calculer_score_sur_liste(liste_evenements, pts_bruts=None):
             gagnant, raison = cote, "balle dehors"
         else:
             continue
+        if derniere_image is not None and (ev["image"] - derniere_image) / fps < ecart_min_points_s:
+            continue                               # même point / arrêt de jeu : pas un nouveau point
+        derniere_image = ev["image"]
         pts[gagnant] += 1
         hist.append(f"image {ev['image']:.0f} : +1 {gagnant} ({raison}, rebond côté {cote})")
 

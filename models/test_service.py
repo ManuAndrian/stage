@@ -5,10 +5,15 @@ import pandas as pd
 
 try:
     from .court import COULOIR, Court, LARGEUR_DOUBLE, Y_FILET, Y_SERVICE
+    from .balle import Balle
+    from .filtrer_ball import charger_homographie_court, filtrer_balles
 except ImportError:
     from court import COULOIR, Court, LARGEUR_DOUBLE, Y_FILET, Y_SERVICE
+    from balle import Balle
+    from filtrer_ball import charger_homographie_court, filtrer_balles
 
-MARGE_M_DEFAUT = 0.35        # tolérance en mètres pour le verdict faute de service
+MARGE_DEFAUT_M = 0.35               # tolérance en mètres pour le verdict faute de service
+MAX_FENETRE_REBOND_DEFAUT = 35      # frames max après l'impact pour trouver le rebond
 
 
 def calculer_cinematique(df_balle):
@@ -64,6 +69,34 @@ def _est_lancer_calme_lointain(vis, idx_sommet, hauteur_frame=1080.0):
             return False
     ys = calmes["y"].astype(float).values
     return (ys[0] - np.min(ys) >= 4.0) or (np.max(ys) - np.min(ys) <= 25.0)
+
+
+def _a_rebond_recemment(vis, idx_sommet, fenetre=55, chute_min=60.0, hauteur_frame=1080.0):
+    """Vrai si la balle a fait un rebond (chute puis remontée) dans les `fenetre` frames
+    avant le sommet : signature d'un lob ou d'un échange, pas d'un lancer de service."""
+    f_sommet = int(vis.loc[idx_sommet, "frame"])
+    av = vis[(vis["frame"] >= f_sommet - fenetre) & (vis["frame"] <= f_sommet)]
+    if len(av) < 6:
+        return False
+    frames = av["frame"].astype(int).values
+    xs = av["x"].astype(float).values
+    ys = av["y"].astype(float).values
+    vys = av["vy"].astype(float).values
+    for k in range(1, len(av) - 1):
+        dt1 = frames[k] - frames[k - 1]
+        dt2 = frames[k + 1] - frames[k]
+        saut1 = np.hypot(xs[k] - xs[k - 1], ys[k] - ys[k - 1])
+        saut2 = np.hypot(xs[k + 1] - xs[k], ys[k + 1] - ys[k])
+        if dt1 > 3 or dt2 > 3 or saut1 > 300.0 or saut2 > 300.0:
+            continue
+        if pd.isna(vys[k - 1]) or pd.isna(vys[k]):
+            continue
+        # la balle tombait (vy>0) puis repart vers le haut (vy<0) : rebond au sol
+        if vys[k - 1] >= 8.0 and vys[k] <= -8.0:
+            chute = ys[k - 1] - ys[max(0, k - 6)]
+            if chute >= chute_min and ys[k] > 0.45 * hauteur_frame:
+                return True
+    return False
 
 
 def enrichir_avec_joueurs(services, df_joueurs, centre_xm=5.485, centre_px=None):
@@ -165,9 +198,19 @@ def _rebond_service_proche(vis, f_impact, saut_vy_min=20.0, vy_apres_max=-20.0,
 
 
 def _rebond_proche(vis, f_impact):
-    """D'abord le saut net sur une image ; sinon le saut étalé sur 3 images."""
-    return (_rebond_service_proche(vis, f_impact, lissage=0)
-            or _rebond_service_proche(vis, f_impact, lissage=3))
+    """D'abord le saut net ; puis le saut étalé ; enfin un passage souple pour rebond lointain amorti."""
+    return (
+        _rebond_service_proche(vis, f_impact, lissage=0)
+        or _rebond_service_proche(vis, f_impact, lissage=3)
+        or _rebond_service_proche(
+            vis,
+            f_impact,
+            saut_vy_min=14.0,
+            vy_apres_max=-15.0,
+            flip_vy_min=6.5,
+            lissage=2,
+        )
+    )
 
 
 def _frappe_adverse(xs, frames, k, vx_min=8.0):
@@ -178,32 +221,44 @@ def _frappe_adverse(xs, frames, k, vx_min=8.0):
     vx_av = (xs[k] - xs[a]) / (frames[k] - frames[a])
     vx_ap = (xs[b] - xs[k]) / (frames[b] - frames[k])
     return vx_av * vx_ap < 0 and min(abs(vx_av), abs(vx_ap)) >= vx_min
-
+    
 
 def _rebond_service_lointain(vis, f_impact, v_min=18.0, ratio_frein=0.4, dist_min=35.0,
                              amp_min=15.0, delai_min=3, trou_max=6):
     """Service côté lointain (y augmente vers la caméra). Deux signatures de rebond :
-       A) freinage soutenu : la balle descendait vite, ralentit et reste lente
+       A) freinage net : la balle descendait vite, ralentit à k et ne réaccélère pas immédiatement
        B) pic de y suivi d'une vraie remontée
        Un candidat où x change de sens est une frappe du relanceur : on l'écarte."""
     frames = vis["frame"].astype(int).values
     xs = vis["x"].astype(float).values
     ys = vis["y"].astype(float).values
     n = len(vis)
+
     for k in range(2, n - 1):
         if frames[k] < f_impact + delai_min:
             continue
-        if frames[k] - frames[k - 1] > trou_max or frames[k + 1] - frames[k] > trou_max:
+        dt_prev = frames[k - 1] - frames[k - 2]
+        dt_av = frames[k] - frames[k - 1]
+        dt_ap = frames[k + 1] - frames[k]
+        if dt_prev > trou_max or dt_av > trou_max or dt_ap > trou_max:
             continue
         if _frappe_adverse(xs, frames, k):
             continue
 
-        v_avant = (ys[k - 1] - ys[k - 2]) / (frames[k - 1] - frames[k - 2])
-        v_pas = (ys[k] - ys[k - 1]) / (frames[k] - frames[k - 1])
-        j = min(k + 3, n - 1)
-        v_apres = (ys[j] - ys[k]) / (frames[j] - frames[k])
-        freinage = (v_avant >= v_min and v_pas <= ratio_frein * v_avant
-                    and v_apres <= ratio_frein * v_avant and ys[k] - ys[0] > dist_min)
+        v_avant = (ys[k - 1] - ys[k - 2]) / dt_prev
+        v_pas = (ys[k] - ys[k - 1]) / dt_av
+        v_suiv = (ys[k + 1] - ys[k]) / dt_ap
+
+        freinage = (
+            v_avant >= v_min
+            and v_pas <= ratio_frein * v_avant
+            and v_suiv <= max(ratio_frein * v_avant, 18.0)
+            and (ys[k] - ys[0]) > dist_min
+        )
+        if freinage and (k + 2) < n and (frames[k + 2] - frames[k]) <= trou_max:
+            v_2 = (ys[k + 2] - ys[k]) / (frames[k + 2] - frames[k])
+            if v_2 > 1.15 * v_avant and v_2 > 50.0:
+                freinage = False
 
         pic = False
         if ys[k] >= ys[k - 1] and ys[k] >= ys[k + 1]:
@@ -212,13 +267,42 @@ def _rebond_service_lointain(vis, f_impact, v_min=18.0, ratio_frein=0.4, dist_mi
             pic = avant >= amp_min and apres >= amp_min
 
         if freinage or pic:
-            return {"frame_rebond": int(frames[k]), "x_rebond": round(float(xs[k]), 1),
-                    "y_rebond": round(float(ys[k]), 1)}
+            return {
+                "frame_rebond": int(frames[k]),
+                "x_rebond": round(float(xs[k]), 1),
+                "y_rebond": round(float(ys[k]), 1),
+            }
+    return None
+
+def _premier_rebond_balle(df_balle, f_impact, max_fenetre, delai_min=3):
+    """Premier rebond détecté par Balle.detecter_rebonds dans la fenêtre après l'impact.
+    Retourne le même format que les helpers _rebond_* ou None."""
+    vis = df_balle[(df_balle["visible"] == 1)
+                   & (df_balle["frame"] > f_impact)
+                   & (df_balle["frame"] <= f_impact + max_fenetre)] \
+        .sort_values("frame")
+    if len(vis) < 7:
+        return None
+    balle = Balle(vis["frame"].astype(int).values,
+                  vis["x"].astype(float).values,
+                  vis["y"].astype(float).values)
+    for r in balle.detecter_rebonds():
+        if r.get("type") != "rebond":
+            continue
+        f_r = r["frame"]
+        if f_r <= f_impact + delai_min or f_r > f_impact + max_fenetre:
+            continue
+        return {
+            "frame_rebond": int(round(f_r)),
+            "x_rebond": round(float(r["x"]), 1),
+            "y_rebond": round(float(r["y"]), 1),
+        }
     return None
 
 
-def trouver_premier_rebond(df_balle, f_impact, cote="lointain", max_fenetre=45):
-    """Repère le premier rebond visible après frame_impact_approx selon le camp du serveur."""
+def trouver_premier_rebond(df_balle, f_impact, cote="lointain", max_fenetre=MAX_FENETRE_REBOND_DEFAUT):
+    """Repère le premier rebond visible après frame_impact_approx selon le camp du serveur.
+    Balle.detecter_rebonds en primaire ; helpers spécifiques service en fallback."""
     vis = df_balle[
         (df_balle["visible"] == 1)
         & (df_balle["frame"] > f_impact)
@@ -226,6 +310,10 @@ def trouver_premier_rebond(df_balle, f_impact, cote="lointain", max_fenetre=45):
     ].sort_values("frame").reset_index(drop=True)
     if len(vis) < 3:
         return None
+
+    reb = _premier_rebond_balle(df_balle, f_impact, max_fenetre)
+    if reb:
+        return reb
 
     if cote == "proche":
         return _rebond_proche(vis, f_impact)
@@ -287,6 +375,26 @@ def detecter_contact_filet(vis, court, f_impact, cote_serveur,
         )
 
         if retour:
+            # La balle a-t-elle quand même traversé vers le camp adverse ?
+            # Si oui dans les ~8 images suivantes, ce n'est pas un filet_dans_son_camp.
+            y_net_k = y_net
+            traverse = False
+            for j in range(k + 1, min(len(vis), k + 9)):
+                if frames[j] - frames[k] > 10:
+                    break
+                if (ys[j] - y_net_k) * sens > 20.0:
+                    traverse = True
+                    break
+            if traverse:
+                continue
+            fin = min(len(vis), k + 7)
+            if fin > k + 1 and frames[fin - 1] > frames[k]:
+                dy_suite = (ys[fin - 1] - ys[k]) / (frames[fin - 1] - frames[k])
+                # Si la balle repart vers l'adversaire (dy_suite * sens > 2.0)
+                # ou ne continue pas vraiment vers le serveur (dy_suite * sens >= -2.0),
+                # ce n'est pas un retour dans le camp du serveur.
+                if dy_suite * sens >= -2.0:
+                    continue
             return {"frame_filet": int(frames[k]), "type": "filet_dans_son_camp"}
         if vx_tue:
             return {"frame_filet": int(frames[k]), "type": "filet_passe"}
@@ -363,7 +471,7 @@ def evaluer_faute_rectangle(service, rebond, court: Court, marge_m=0.0):
     }
 
 
-def attacher_fautes_rectangle(services, df_balle, court: Court, marge_m=0.0, max_fenetre=70):
+def attacher_fautes_rectangle(services, df_balle, court: Court, marge_m=0.0, max_fenetre=MAX_FENETRE_REBOND_DEFAUT):
     for s in services:
         f_imp = s["frame_impact_approx"]
         vis = df_balle[(df_balle["visible"] == 1) & (df_balle["frame"] > f_imp)
@@ -410,6 +518,153 @@ def _est_balle_haute(vis, i, fenetre=30, montee_min=120.0):
     return len(av) >= 3 and (float(av["y"].max()) - y0) >= montee_min
 
 
+def _joueur_en_fond_de_court(
+    df_joueurs,
+    frame_toss,
+    cote,
+    ym_proche_min=21.5,
+    ym_lointain_max=2.2,
+    tolerance_frames=6,
+):
+    """Vérifie qu'au moins un joueur est placé près de sa ligne de fond au moment du service."""
+    if df_joueurs is None or len(df_joueurs) == 0 or frame_toss is None:
+        return True
+    sub = df_joueurs[
+        (df_joueurs["frame_csv"] >= frame_toss - tolerance_frames)
+        & (df_joueurs["frame_csv"] <= frame_toss + tolerance_frames)
+    ]
+    if len(sub) == 0:
+        return True
+    for _, r in sub.iterrows():
+        ym = float(r["y_m"])
+        if cote == "proche" and ym >= ym_proche_min:
+            return True
+        if cote == "lointain" and ym <= ym_lointain_max:
+            return True
+    return False
+
+
+def _est_un_echange_avant_impact(vis, idx_impact, fenetre_frames=25, amp_y_min=135.0):
+    """Détecte si la balle était déjà en plein échange (grande course verticale) juste avant idx_impact."""
+    f0 = int(vis.loc[idx_impact, "frame"])
+    av = vis[(vis["frame"] >= f0 - fenetre_frames) & (vis["frame"] < f0)]
+    if len(av) < 4:
+        return False
+    ys = av["y"].astype(float).values
+    return float(np.max(ys) - np.min(ys)) >= amp_y_min
+
+
+def _detecter_lancer_court_proche(vis, i, n, y_proche_lim, df_joueurs):
+    """
+    Secours côté proche pour un lancer court (5 à 9 points ascendants, montée >= 15 px),
+    suivi d'une redescente calme puis d'un départ franc vers le camp adverse.
+    """
+    f_start = int(vis.loc[i, "frame"])
+    y_start = float(vis.loc[i, "y"])
+    if y_start < y_proche_lim:
+        return None
+    if _vient_de_tomber(vis, i):
+        return None
+    if not _joueur_en_fond_de_court(df_joueurs, f_start, "proche"):
+        return None
+
+    # 1. Phase ascendante (y diminue) avec déplacement horizontal maîtrisé
+    apex_idx = i
+    for k in range(i + 1, min(n, i + 14)):
+        dt_k = vis.loc[k, "dt"]
+        vx_k = vis.loc[k, "vx"]
+        vy_k = vis.loc[k, "vy"]
+        if pd.isna(dt_k) or dt_k > 3:
+            break
+        if pd.isna(vx_k) or abs(float(vx_k)) > 8.5:
+            break
+        if pd.notna(vy_k) and float(vy_k) > 2.5:
+            break
+        if float(vis.loc[k, "y"]) <= float(vis.loc[apex_idx, "y"]):
+            apex_idx = k
+
+    nb_montee = apex_idx - i + 1
+    y_apex = float(vis.loc[apex_idx, "y"])
+    f_apex = int(vis.loc[apex_idx, "frame"])
+    montee_px = y_start - y_apex
+
+    if nb_montee < 5 or montee_px < 15.0 or montee_px > 110.0:
+        return None
+    if abs(float(vis.loc[apex_idx, "x"]) - float(vis.loc[i, "x"])) > 35.0:
+        return None
+
+    # 2. Phase de redescente (y augmente) après l'apex, avant l'impact
+    impact_idx = apex_idx
+    for k in range(apex_idx + 1, min(n, apex_idx + 18)):
+        dt_k = vis.loc[k, "dt"]
+        vx_k = vis.loc[k, "vx"]
+        vy_k = vis.loc[k, "vy"]
+        if pd.isna(dt_k) or dt_k > 3:
+            break
+        if pd.isna(vx_k) or abs(float(vx_k)) > 8.5:
+            break
+        if pd.notna(vy_k) and float(vy_k) < -2.5:
+            break
+        impact_idx = k
+
+    f_imp = int(vis.loc[impact_idx, "frame"])
+    x_imp = float(vis.loc[impact_idx, "x"])
+    y_imp = float(vis.loc[impact_idx, "y"])
+    descente_px = y_imp - y_apex
+
+    if descente_px < 10.0 or descente_px > 120.0:
+        return None
+
+    # 3. Départ franc vers le camp adverse (vy < -5, v >= 20) juste après impact_idx
+    frappe_filet = False
+    for m in range(impact_idx + 1, min(n, impact_idx + 15)):
+        f_m = int(vis.loc[m, "frame"])
+        if f_m - f_imp > 18:
+            break
+        dt_m = float(vis.loc[m, "dt"]) if pd.notna(vis.loc[m, "dt"]) else 99.0
+        saut_m = float(np.hypot(vis.loc[m, "x"] - vis.loc[m - 1, "x"],
+                                vis.loc[m, "y"] - vis.loc[m - 1, "y"]))
+        if saut_m > 300.0:
+            break
+        vx_m = float(vis.loc[m, "vx"]) if pd.notna(vis.loc[m, "vx"]) else 0.0
+        vy_m = float(vis.loc[m, "vy"]) if pd.notna(vis.loc[m, "vy"]) else 0.0
+        v_m = float(vis.loc[m, "v"]) if pd.notna(vis.loc[m, "v"]) else 0.0
+
+        if dt_m <= 3 and v_m >= 20.0 and (abs(vx_m) >= 12.0 or vy_m <= -9.5) and vy_m < -5.0:
+            return {
+                "cote": "proche",
+                "frame_toss": f_apex,
+                "frame_impact_approx": f_imp,
+                "x": round(x_imp, 1),
+                "y": round(y_imp, 1),
+                "detail": (
+                    f"lancer_court_f{f_start}..{f_apex}(+{montee_px:.1f}px)"
+                    f"->imp_f{f_imp}->depart_f{f_m}(vx={vx_m:.1f},vy={vy_m:.1f})"
+                ),
+                "next_i": impact_idx,
+            }
+
+        # Frappes modérées (filet, amortie) : la balle n'est pas partie franc adversaire
+        # mais il y a eu un lancer puis une frappe — c'est quand même un service.
+        if dt_m <= 3 and v_m >= 11.0 and abs(vy_m) >= 4.0:
+            frappe_filet = True
+
+    if frappe_filet:
+        return {
+            "cote": "proche",
+            "frame_toss": f_apex,
+            "frame_impact_approx": f_imp,
+            "x": round(x_imp, 1),
+            "y": round(y_imp, 1),
+            "detail": (
+                f"lancer_court_f{f_start}..{f_apex}(+{montee_px:.1f}px)"
+                f"->imp_f{f_imp}->frappe_filet"
+            ),
+            "next_i": impact_idx,
+        }
+    return None
+
+
 def detecter_services_df(
     df,
     hauteur_frame=1080.0,
@@ -418,8 +673,8 @@ def detecter_services_df(
     centre_xm=5.485,
     centre_px=None,
     court=None,
-    marge_m=MARGE_M_DEFAUT,
-    max_fenetre_rebond=70,
+    marge_m=MARGE_DEFAUT_M,
+    max_fenetre_rebond=MAX_FENETRE_REBOND_DEFAUT,
 ):
     vis = calculer_cinematique(df)
     if len(vis) < 4:
@@ -443,6 +698,8 @@ def detecter_services_df(
             if _est_balle_haute(vis, i):
                 continue
             if not _est_lancer_calme_lointain(vis, i, hauteur_frame=hauteur_frame):
+                continue
+            if _a_rebond_recemment(vis, i):
                 continue
             for j in range(i + 1, min(n, i + 35)):
                 f_j = int(vis.loc[j, "frame"])
@@ -486,31 +743,46 @@ def detecter_services_df(
             x_end = float(vis.loc[end_idx, "x"])
             y_end = float(vis.loc[end_idx, "y"])
 
-            if _vient_de_tomber(vis, i):
-                i += 1
-                continue
-            a_montee = _a_sommet_ou_montee_lancer(vis, i, end_idx, min_amp=8.0, max_amp=110.0)
-            if nb_points_vert >= min_pts_vert and (a_montee or i == 0):
-                for m in range(end_idx + 1, min(n, end_idx + 15)):
-                    f_m = int(vis.loc[m, "frame"])
-                    if f_m - f_end > 25:
-                        break
-                    dt_m = float(vis.loc[m, "dt"]) if pd.notna(vis.loc[m, "dt"]) else 99.0
-                    vx_m = float(vis.loc[m, "vx"]) if pd.notna(vis.loc[m, "vx"]) else 0.0
-                    vy_m = float(vis.loc[m, "vy"]) if pd.notna(vis.loc[m, "vy"]) else 0.0
-                    v_m = float(vis.loc[m, "v"]) if pd.notna(vis.loc[m, "v"]) else 0.0
+            trouve_proche = False
+            if (
+                not _vient_de_tomber(vis, i)
+                and _joueur_en_fond_de_court(df_joueurs, f_start, "proche")
+                and abs(x_end - float(vis.loc[i, "x"])) <= 30.0
+            ):
+                a_montee = _a_sommet_ou_montee_lancer(vis, i, end_idx, min_amp=8.0, max_amp=110.0)
+                if nb_points_vert >= min_pts_vert and (a_montee or i == 0):
+                    for m in range(end_idx + 1, min(n, end_idx + 15)):
+                        f_m = int(vis.loc[m, "frame"])
+                        if f_m - f_end > 25:
+                            break
+                        dt_m = float(vis.loc[m, "dt"]) if pd.notna(vis.loc[m, "dt"]) else 99.0
+                        saut_m = float(np.hypot(vis.loc[m, "x"] - vis.loc[m - 1, "x"],
+                                                vis.loc[m, "y"] - vis.loc[m - 1, "y"]))
+                        if saut_m > 300.0:
+                            break
+                        vx_m = float(vis.loc[m, "vx"]) if pd.notna(vis.loc[m, "vx"]) else 0.0
+                        vy_m = float(vis.loc[m, "vy"]) if pd.notna(vis.loc[m, "vy"]) else 0.0
+                        v_m = float(vis.loc[m, "v"]) if pd.notna(vis.loc[m, "v"]) else 0.0
 
-                    if dt_m <= 3 and v_m >= 18.0 and (abs(vx_m) >= 11.0 or vy_m <= -9.5) and vy_m < -5.0:
-                        services.append({
-                            "cote": "proche",
-                            "frame_toss": f_start,
-                            "frame_impact_approx": f_end,
-                            "x": round(x_end, 1),
-                            "y": round(y_end, 1),
-                            "detail": f"vert_f{f_start}..{f_end}({nb_points_vert}pts)->depart_f{f_m}(vx={vx_m:.1f},vy={vy_m:.1f})",
-                        })
-                        i = end_idx
-                        break
+                        if dt_m <= 3 and v_m >= 18.0 and (abs(vx_m) >= 11.0 or vy_m <= -9.5) and vy_m < -5.0:
+                            services.append({
+                                "cote": "proche",
+                                "frame_toss": f_start,
+                                "frame_impact_approx": f_end,
+                                "x": round(x_end, 1),
+                                "y": round(y_end, 1),
+                                "detail": f"vert_f{f_start}..{f_end}({nb_points_vert}pts)->depart_f{f_m}(vx={vx_m:.1f},vy={vy_m:.1f})",
+                            })
+                            i = end_idx
+                            trouve_proche = True
+                            break
+
+            if not trouve_proche:
+                court_res = _detecter_lancer_court_proche(vis, i, n, y_proche_lim, df_joueurs)
+                if court_res is not None:
+                    next_i = court_res.pop("next_i")
+                    services.append(court_res)
+                    i = next_i
         i += 1
 
     services.sort(key=lambda s: s["frame_impact_approx"])
@@ -539,15 +811,19 @@ def main():
     parser.add_argument("--centre-px", type=float, default=None, help="Coordonnée x centrale en pixels (optionnel)")
     parser.add_argument("--min-pts-vert", type=int, default=10)
     parser.add_argument("--court", type=str, default=None, help="Chemin vers court.json (active l'évaluation des fautes de service)")
-    parser.add_argument("--marge", type=float, default=MARGE_M_DEFAUT, help="Marge en mètres pour le verdict faute")
-    parser.add_argument("--max-fenetre-rebond", type=int, default=70, help="Images max après l'impact pour trouver le rebond")
+    parser.add_argument("--marge", type=float, default=MARGE_DEFAUT_M, help="Marge en mètres pour le verdict faute")
+    parser.add_argument("--max-fenetre-rebond", type=int, default=MAX_FENETRE_REBOND_DEFAUT, help="Images max après l'impact pour trouver le rebond")
     args = parser.parse_args()
 
     df_joueurs = pd.read_csv(args.players_csv) if args.players_csv else None
     court = Court.load(args.court) if args.court else None
+    if court is None:
+        print("ATTENTION : pas de --court, verdicts ok/FAUTE non évalués.")
 
     for path in args.csv_files:
         df = pd.read_csv(path)
+        H_px2m = charger_homographie_court(args.court)
+        df = filtrer_balles(df, H_px2m=H_px2m, v_max_px=140.0)
         res = detecter_services_df(
             df,
             hauteur_frame=args.hauteur_frame,
@@ -574,8 +850,8 @@ def main():
                 verdict = "-"
             if r.get("let"):
                 verdict = "LET"
-            cible = r.get("cote_cible", "-")
-            serveur = r.get("serveur", "-")
+            cible = r.get("cote_cible") or "-"
+            serveur = r.get("serveur") or "-"
             let_info = ""
             if r.get("filet"):
                 let_info = f" filet:{r['filet']['type']}@f{r['filet']['frame_filet']}"
@@ -587,7 +863,6 @@ def main():
             print(f"        rebond: f{reb['frame_rebond'] if reb else '-'} "
                   f"px=({reb['x_rebond'] if reb else '-'}, {reb['y_rebond'] if reb else '-'}) "
                   f"m={r.get('rebond_m', '-')} | {r.get('detail_faute', '-')}")
-
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
