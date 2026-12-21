@@ -284,3 +284,64 @@ class Balle:
             if all(abs(c["frame"] - g["frame"]) >= ecart_min for g in gardes):
                 gardes.append(c)
         return sorted(gardes, key=lambda c: c["frame"])
+
+    def to_dataframe(self):
+        import pandas as pd
+        return pd.DataFrame({
+            "frame": self.frames.astype(int),
+            "x": self.x.astype(float),
+            "y": self.y.astype(float),
+            "visible": np.ones(len(self.frames), dtype=int),
+        })
+
+    def filtrer_aberrations(self, court=None, v_max_px=140.0,
+                            x_bounds=(-2.0, 13.0), y_bounds=(-20.0, 40.0)):
+        """Retourne une nouvelle Balle sans les sauts aberrants (> v_max_px/frame)
+        ni les points hors zone de jeu en mètres quand `court` est fourni."""
+        if len(self.frames) < 2:
+            return Balle(self.frames, self.x, self.y, fps=self.fps)
+
+        garder = [0]
+        prev_idx = 0
+        H = getattr(court, "H", None) if court is not None else None
+
+        for i in range(1, len(self.frames)):
+            dt = float(self.frames[i] - self.frames[prev_idx])
+            if dt <= 0:
+                dt = 1.0
+            dist = float(np.hypot(self.x[i] - self.x[prev_idx], self.y[i] - self.y[prev_idx]))
+            v_px = dist / dt
+
+            hors_zone = False
+            if H is not None:
+                xm, ym = court.pixel_to_court([[self.x[i], self.y[i]]])[0]
+                if not (x_bounds[0] <= float(xm) <= x_bounds[1] and y_bounds[0] <= float(ym) <= y_bounds[1]):
+                    hors_zone = True
+
+            if v_px > v_max_px or (hors_zone and v_px > 60.0):
+                continue
+            garder.append(i)
+            prev_idx = i
+
+        idx = np.asarray(garder, dtype=int)
+        return Balle(self.frames[idx], self.x[idx], self.y[idx], fps=self.fps)
+
+    def estimer_vy_autour(self, frame_evt, fenetre_s=0.12):
+        """Estime vy_avant et vy_apres (en px/frame) autour de `frame_evt`."""
+        if len(self.frames) < 2:
+            return None, None
+        df_w = max(2, int(round(fenetre_s * self.fps)))
+        m_av = (self.frames >= frame_evt - df_w * 2) & (self.frames <= frame_evt - 1)
+        m_ap = (self.frames >= frame_evt + 1) & (self.frames <= frame_evt + df_w * 2)
+
+        vy_av = None
+        vy_ap = None
+        if m_av.sum() >= 2:
+            dt = float(self.frames[m_av][-1] - self.frames[m_av][0])
+            if dt > 0:
+                vy_av = float(self.y[m_av][-1] - self.y[m_av][0]) / dt
+        if m_ap.sum() >= 2:
+            dt = float(self.frames[m_ap][-1] - self.frames[m_ap][0])
+            if dt > 0:
+                vy_ap = float(self.y[m_ap][-1] - self.y[m_ap][0]) / dt
+        return vy_av, vy_ap

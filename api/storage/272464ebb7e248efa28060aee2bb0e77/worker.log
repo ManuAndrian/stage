@@ -1,0 +1,26 @@
+[JOB 272464eb] démarrage de l'analyse
+[JOB 272464eb] appareil : cpu
+GPU distant indisponible : calcul local
+[JOB 272464eb] 15% : GPU indisponible : détection sur CPU local
+Moteur : OpenVINO
+Vidéo 1898x1080 @ 30.0 fps | zone 1898x1080 -> réseau 512x288 (facteur 0.267) | device=cpu | step=3 | seuil bas=0.5 | seuil init=0.5 | max_gap=10 | refine=oui
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

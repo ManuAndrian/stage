@@ -1,0 +1,40 @@
+[JOB 1e0855b3] démarrage de l'analyse
+[JOB 1e0855b3] appareil : cpu
+GPU distant indisponible : calcul local
+[JOB 1e0855b3] 15% : GPU indisponible : détection sur CPU local
+Moteur : OpenVINO
+Vidéo 1920x1080 @ 30.0 fps | zone 1920x1080 -> réseau 512x288 (facteur 0.267) | device=cpu | step=3 | seuil bas=0.5 | seuil init=0.5 | max_gap=10 | refine=oui
+  100 frames | 2.2 frames/s
+  200 frames | 1.9 frames/s
+Traceback (most recent call last):
+  File "H:\ITU\Mine_Projet\Stage\Tennis_App\tennnis_analyse_test\WASB-SBDT\api\analyse\services\analyse_service.py", line 175, in detecter_balle
+    for ligne in proc.stdout:
+                 ^^^^^^^^^^^
+  File "<frozen codecs>", line 322, in decode
+KeyboardInterrupt
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "H:\ITU\Mine_Projet\Stage\Tennis_App\tennnis_analyse_test\WASB-SBDT\api\analyse\worker.py", line 85, in <module>
+    main(sys.argv[1])
+    ~~~~^^^^^^^^^^^^^
+  File "H:\ITU\Mine_Projet\Stage\Tennis_App\tennnis_analyse_test\WASB-SBDT\api\analyse\worker.py", line 63, in main
+    res = analyser_en_memoire(
+        p["video"], p["court"],
+    ...<4 lines>...
+        on_progress=progression,
+    )
+  File "H:\ITU\Mine_Projet\Stage\Tennis_App\tennnis_analyse_test\WASB-SBDT\api\analyse\services\analyse_service.py", line 242, in analyser_en_memoire
+    df_raw = detecter_balle(video, court_json, device)
+  File "H:\ITU\Mine_Projet\Stage\Tennis_App\tennnis_analyse_test\WASB-SBDT\api\analyse\services\analyse_service.py", line 184, in detecter_balle
+    returncode = proc.wait()
+  File "C:\Python313\Lib\subprocess.py", line 1280, in wait
+    return self._wait(timeout=timeout)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Python313\Lib\subprocess.py", line 1606, in _wait
+    result = _winapi.WaitForSingleObject(self._handle,
+                                         timeout_millis)
+KeyboardInterrupt

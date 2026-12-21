@@ -1,0 +1,65 @@
+[JOB d01c5b85] démarrage de l'analyse
+[JOB d01c5b85] appareil : cpu
+[JOB d01c5b85] 15% : Détection sur GPU distant (Colab)
+[JOB d01c5b85] 25% : GPU distant : balle
+GPU distant en échec (GPU distant : erreur — run_video_thr05 a échoué (code 1) :
+Traceback (most recent call last):
+  File "/content/WASB-SBDT/run_video_thr05.py", line 633, in <module>
+    main()
+    ~~~~^^
+  File "/content/WASB-SBDT/run_video_thr05.py", line 427, in main
+    model, cfg = load_hrnet(args.repo, args.weights, device)
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/content/WASB-SBDT/run_video_thr05.py", line 76, in load_hrnet
+    spec.loader.exec_module(mod)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^
+  File "<frozen importlib._bootstrap_external>", line 1023, in exec_module
+  File "<frozen importlib._bootstrap_external>", line 1160, in get_code
+  File "<frozen importlib._bootstrap_external>", line 1218, in get_data
+FileNotFoundError: [Errno 2] No such file or directory: '/content/WASB-SBDT/src/models/hrnet.py'
+) : repli sur le CPU local
+[JOB d01c5b85] 15% : GPU indisponible : détection sur CPU local
+Moteur : OpenVINO
+Vidéo 1898x1080 @ 30.0 fps | zone 1898x1080 -> réseau 512x288 (facteur 0.267) | device=cpu | step=3 | seuil bas=0.5 | seuil init=0.5 | max_gap=10 | refine=oui
+  100 frames | 2.8 frames/s
+  200 frames | 3.0 frames/s
+  300 frames | 3.1 frames/s
+  400 frames | 3.1 frames/s
+  500 frames | 3.2 frames/s
+  600 frames | 3.2 frames/s
+  700 frames | 3.2 frames/s
+  800 frames | 3.2 frames/s
+  900 frames | 3.2 frames/s
+  1000 frames | 3.3 frames/s
+Passe 1 terminée : 1026 frames en 314.8s (3.3 frames/s)
+Après passe 1 : balle retenue sur 799/1026 frames
+Passe 2 : 60 images à re-analyser en zoom (crop 960 px de large)
+Passe 2 terminée en 59.4s : +14 frames retrouvées (14 issues du zoom)
+CSV : C:\Users\ANDRIA~1\AppData\Local\Temp\tmp6e2qnym4\video_ball.csv  (balle détectée sur 813/1026 frames, 79.2 % ; ce n'est PAS une mesure de précision)
+Filtrage (v_max=250px/image) : 0 détections aberrantes masquées
+Reconstruction de l'impact : 37 frames interpolées (visible=2)
+Vidéo de contrôle ignorée (--no-overlay)
+[JOB d01c5b85] 40% : Détection des joueurs (CPU local)
+Moteur YOLO : OpenVINO
+Loading yolov8s_openvino_model for OpenVINO inference...
+Using OpenVINO LATENCY mode for batch=1 inference on (CPU)...
+détection : image 0...
+détection : image 100...
+détection : image 200...
+détection : image 300...
+détection : image 400...
+détection : image 500...
+détection : image 600...
+détection : image 700...
+détection : image 800...
+détection : image 900...
+détection : image 1000...
+1016 lignes écrites dans C:\Users\ANDRIA~1\AppData\Local\Temp\tmply3o05_k\joueurs.csv (détectées : 962, interpolées : 28, interpolées longues : 26)
+Vidéo annotée ignorée (annoter=False)
+[JOB d01c5b85] 55% : Identité des joueurs
+[JOB d01c5b85] 60% : Identité des joueurs
+[JOB d01c5b85] 70% : Rebonds, frappes et services
+[JOB d01c5b85] 90% : Calcul du score
+[JOB d01c5b85] 95% : Enregistrement en base
+0 point(s) indéterminé(s) (non insérés).
+[JOB d01c5b85] TERMINÉ, match 13

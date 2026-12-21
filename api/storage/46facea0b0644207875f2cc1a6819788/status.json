@@ -1,0 +1,15 @@
+{
+  "job_id": "46facea0b0644207875f2cc1a6819788",
+  "state": "saved",
+  "progress": 100,
+  "step": "Enregistré en base (match 16)",
+  "error": null,
+  "updated_at": "2026-12-21T10:28:37",
+  "video": {
+    "fps": 30.0,
+    "frames": 1026,
+    "width": 1898,
+    "height": 1080,
+    "duree_s": 34.2
+  }
+}

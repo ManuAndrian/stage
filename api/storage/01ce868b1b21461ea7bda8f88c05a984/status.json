@@ -1,0 +1,15 @@
+{
+  "job_id": "01ce868b1b21461ea7bda8f88c05a984",
+  "state": "uploaded",
+  "progress": 5,
+  "step": "Vidéo reçue",
+  "error": null,
+  "updated_at": "2026-12-21T10:16:33",
+  "video": {
+    "fps": 30.0,
+    "frames": 1026,
+    "width": 1898,
+    "height": 1080,
+    "duree_s": 34.2
+  }
+}

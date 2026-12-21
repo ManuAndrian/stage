@@ -1,0 +1,43 @@
+{
+  "sets": [
+    {
+      "set_number": 1,
+      "player_a_games": 0,
+      "player_b_games": 0
+    }
+  ],
+  "jeux": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "server_id": "B",
+      "is_tie_break": false,
+      "player_a_points": 0,
+      "player_b_points": 1,
+      "winner_id": null,
+      "final_score_a": "0",
+      "final_score_b": "15"
+    }
+  ],
+  "points": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 1,
+      "winner_id": "B",
+      "score_a": "0",
+      "score_b": "15",
+      "reason": "double rebond (sortie hors champ)",
+      "frame_index": 805
+    }
+  ],
+  "winner_id": null,
+  "status": "in_progress",
+  "alertes": [],
+  "points_indetermines": [],
+  "serveur_initial": "B",
+  "fps": 30.0,
+  "nb_evenements": 32,
+  "nb_services": 3,
+  "match_id": 11
+}

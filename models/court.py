@@ -101,6 +101,52 @@ class Court:
         """Distance (m) entre une position en mètres et la ligne du filet."""
         return abs(pos_m[1] - Y_FILET)
 
+    def y_filet_px(self, x_px):
+        """Hauteur (y en pixels) de la ligne du filet au sol à l'abscisse x_px."""
+        (xa, ya), (xb, yb) = self.court_to_pixel([(0.0, Y_FILET), (LARGEUR_DOUBLE, Y_FILET)])
+        if abs(xb - xa) < 1e-6:
+            return float(ya)
+        return float(ya + (float(x_px) - xa) * (yb - ya) / (xb - xa))
+
+    def distance_au_bord(self, x_m, y_m, simple=True):
+        """Distance (m) du point au bord du court : > 0 dedans, < 0 dehors."""
+        x0, x1 = (COULOIR, COULOIR + LARGEUR_SIMPLE) if simple else (0.0, LARGEUR_DOUBLE)
+        return float(min(x_m - x0, x1 - x_m, y_m - 0.0, LONGUEUR - y_m))
+
+    @staticmethod
+    def _verdict_distance(dist_m, marge=0.25):
+        if dist_m > marge:
+            return "dedans"
+        if dist_m < -marge:
+            return "dehors"
+        return "limite"
+
+    def verdict_point(self, x_px, y_px, plage=None, evt=None, simple=True, marge=0.25):
+        """Retourne position en mètres, distance au bord et verdict ('dedans', 'dehors', 'limite')."""
+        xm, ym = self.pixel_to_court([[x_px, y_px]])[0]
+        xm, ym = float(xm), float(ym)
+        dist = self.distance_au_bord(xm, ym, simple=simple)
+        verdict = self._verdict_distance(dist, marge=marge)
+
+        if plage is not None and evt is not None:
+            f0 = float(evt.get("frame", 0.0))
+            vx_av = float(evt.get("vx_avant", 0.0) or 0.0)
+            vy_av = float(evt.get("vy_avant", 0.0) or 0.0)
+            for t_frame in plage:
+                px = float(x_px) + vx_av * (float(t_frame) - f0)
+                py = float(y_px) + vy_av * (float(t_frame) - f0)
+                xb, yb = self.pixel_to_court([[px, py]])[0]
+                if self._verdict_distance(self.distance_au_bord(float(xb), float(yb), simple=simple), marge=marge) != verdict:
+                    verdict = "limite"
+                    break
+
+        return {
+            "X": xm,
+            "Y": ym,
+            "distance_bord_m": dist,
+            "verdict": verdict,
+        }
+
     # ---- vérification visuelle ---------------------------------------------
     def dessiner(self, frame, couleur=(0, 255, 255)):
         """Superpose les lignes du court sur une image : doit coller aux vraies lignes."""

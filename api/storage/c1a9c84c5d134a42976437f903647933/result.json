@@ -1,0 +1,182 @@
+{
+  "sets": [
+    {
+      "set_number": 1,
+      "player_a_games": 1,
+      "player_b_games": 1
+    }
+  ],
+  "jeux": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "server_id": "B",
+      "is_tie_break": false,
+      "player_a_points": 1,
+      "player_b_points": 4,
+      "winner_id": "B",
+      "final_score_a": "15",
+      "final_score_b": "40"
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "server_id": "A",
+      "is_tie_break": false,
+      "player_a_points": 4,
+      "player_b_points": 1,
+      "winner_id": "A",
+      "final_score_a": "40",
+      "final_score_b": "15"
+    },
+    {
+      "set_number": 1,
+      "game_number": 3,
+      "server_id": "B",
+      "is_tie_break": false,
+      "player_a_points": 2,
+      "player_b_points": 0,
+      "winner_id": null,
+      "final_score_a": "30",
+      "final_score_b": "0"
+    }
+  ],
+  "points": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 1,
+      "winner_id": "B",
+      "score_a": "0",
+      "score_b": "15",
+      "reason": "balle dehors après la frappe (sortie sans retour)",
+      "frame_index": 153
+    },
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 2,
+      "winner_id": "B",
+      "score_a": "0",
+      "score_b": "30",
+      "reason": "balle dehors",
+      "frame_index": 356
+    },
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 3,
+      "winner_id": "A",
+      "score_a": "15",
+      "score_b": "30",
+      "reason": "double rebond (non renvoyé)",
+      "frame_index": 461
+    },
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 4,
+      "winner_id": "B",
+      "score_a": "15",
+      "score_b": "40",
+      "reason": "balle dehors",
+      "frame_index": 612
+    },
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 5,
+      "winner_id": "B",
+      "score_a": "15",
+      "score_b": "G",
+      "reason": "balle dehors",
+      "frame_index": 1273
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "point_number": 1,
+      "winner_id": "B",
+      "score_a": "0",
+      "score_b": "15",
+      "reason": "balle dehors",
+      "frame_index": 1474
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "point_number": 2,
+      "winner_id": "A",
+      "score_a": "15",
+      "score_b": "15",
+      "reason": "double rebond (non renvoyé)",
+      "frame_index": 1556
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "point_number": 3,
+      "winner_id": "A",
+      "score_a": "30",
+      "score_b": "15",
+      "reason": "double rebond (second contact amorti)",
+      "frame_index": 1690
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "point_number": 4,
+      "winner_id": "A",
+      "score_a": "40",
+      "score_b": "15",
+      "reason": "double rebond (non renvoyé)",
+      "frame_index": 2410
+    },
+    {
+      "set_number": 1,
+      "game_number": 2,
+      "point_number": 5,
+      "winner_id": "A",
+      "score_a": "G",
+      "score_b": "15",
+      "reason": "double rebond (second contact amorti)",
+      "frame_index": 2730
+    },
+    {
+      "set_number": 1,
+      "game_number": 3,
+      "point_number": 1,
+      "winner_id": "A",
+      "score_a": "15",
+      "score_b": "0",
+      "reason": "double rebond (second contact amorti)",
+      "frame_index": 3155
+    },
+    {
+      "set_number": 1,
+      "game_number": 3,
+      "point_number": 2,
+      "winner_id": "A",
+      "score_a": "30",
+      "score_b": "0",
+      "reason": "balle dehors",
+      "frame_index": 3386
+    }
+  ],
+  "winner_id": null,
+  "status": "in_progress",
+  "alertes": [
+    "image 1363 : service détecté pour B mais le score attend A (point manquant ou en trop avant cette image)",
+    "image 1645 : service détecté pour B mais le score attend A (point manquant ou en trop avant cette image)",
+    "image 2833 : service détecté pour A mais le score attend B (point manquant ou en trop avant cette image)",
+    "image 3118 : service détecté pour A mais le score attend B (point manquant ou en trop avant cette image)",
+    "image 3328 : service détecté pour A mais le score attend B (point manquant ou en trop avant cette image)",
+    "identité : profils peu séparés (distance 0.39 pour un bruit de 0.17)"
+  ],
+  "points_indetermines": [],
+  "serveur_initial": "B",
+  "fps": 30.0,
+  "nb_evenements": 150,
+  "nb_services": 12,
+  "match_id": 10
+}

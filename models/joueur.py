@@ -1,12 +1,3 @@
-"""
-Classe Joueur : la trajectoire d'UN joueur (A ou B) sur un extrait de vidéo.
-
-Un Joueur est construit à partir de joueurs.csv (produit par joueurs.py). Il sait dire où il est à une image
-donnée (pieds en mètres, boîte en pixels), à quelle distance il est d'un point (frappe ou rebond ?), quelle
-part de l'extrait il couvre et si ses déplacements sont plausibles.
-
-Numérotation : `frame` = numéro d'image du CSV de la balle (colonne frame_csv de joueurs.csv).
-"""
 import numpy as np
 import pandas as pd
 
@@ -15,113 +6,99 @@ try:
 except ImportError:
     from court import Y_FILET
 
-COLONNES = {"frame_csv", "x_m", "y_m"}
 
 class Joueur:
-    def __init__(self, etiquette, df, nom=None):
-        manquantes = COLONNES - set(df.columns)
-        if manquantes:
-            raise ValueError(f"Colonnes manquantes : {sorted(manquantes)}")
-        self.etiquette = etiquette            # "A" ou "B"
-        self.nom = nom                        # nom du joueur sur la fiche du match (optionnel)
-        self.df = df.sort_values("frame_csv").reset_index(drop=True).copy()
-        self._index = {int(f): i for i, f in enumerate(self.df.frame_csv)}
+    """Représente un joueur suivi (ex. A ou B) et ses positions au fil des frames."""
+
+    def __init__(self, nom: str, df_positions: pd.DataFrame, camp: str | None = None):
+        self.nom = str(nom)
+        self.df = df_positions.sort_values("frame_csv").reset_index(drop=True).copy()
+        if not self.df.empty:
+            self.df["cx_px"] = (self.df["x1"].astype(float) + self.df["x2"].astype(float)) / 2.0
+            self.df["cy_px"] = (self.df["y1"].astype(float) + self.df["y2"].astype(float)) / 2.0
+        self.camp = camp or self._deduire_camp()
+
+    def _deduire_camp(self) -> str | None:
+        if self.df.empty or "y_m" not in self.df.columns:
+            return None
+        return "proche" if float(self.df["y_m"].median()) >= Y_FILET else "lointain"
+
+    def position_a(self, frame: float, tol: int = 6) -> dict | None:
+        """Retourne la détection la plus proche de `frame` dans `±tol` frames."""
+        if self.df.empty:
+            return None
+        sub = self.df[(self.df["frame_csv"] - frame).abs() <= tol].copy()
+        if sub.empty:
+            return None
+        sub["ecart"] = (sub["frame_csv"] - frame).abs()
+        row = sub.sort_values("ecart").iloc[0]
+        return {
+            "joueur": self.nom,
+            "camp": self.camp,
+            "frame_csv": int(row["frame_csv"]),
+            "x_m": float(row["x_m"]),
+            "y_m": float(row["y_m"]),
+            "cx_px": float(row["cx_px"]),
+            "cy_px": float(row["cy_px"]),
+            "x1": float(row["x1"]),
+            "y1": float(row["y1"]),
+            "x2": float(row["x2"]),
+            "y2": float(row["y2"]),
+        }
+
+    def distance_balle_px(self, frame: float, x_px: float, y_px: float, tol: int = 6) -> float | None:
+        """Distance en pixels entre le centre/corps détecté du joueur et la balle à `frame`."""
+        pos = self.position_a(frame, tol=tol)
+        if pos is None:
+            return None
+        return float(np.hypot(pos["cx_px"] - x_px, pos["cy_px"] - y_px))
+
+    def est_en_fond_de_court(
+        self,
+        frame: float,
+        ym_proche_min: float = 21.5,
+        ym_lointain_max: float = 2.2,
+        tol: int = 6,
+    ) -> bool:
+        pos = self.position_a(frame, tol=tol)
+        if pos is None:
+            return False
+        if self.camp == "proche":
+            return pos["y_m"] >= ym_proche_min
+        if self.camp == "lointain":
+            return pos["y_m"] <= ym_lointain_max
+        return False
 
 
-    # ---- création ---------------------------------------------------------------
+class SuiviJoueurs:
+    """Charge `joueurs.csv` et donne accès aux objets `Joueur`."""
+
+    def __init__(self, joueurs: list[Joueur]):
+        self.joueurs = joueurs
+        self.par_nom = {j.nom: j for j in joueurs}
+
     @classmethod
-    def depuis_csv(cls, chemin, etiquette, nom=None):
-        d = pd.read_csv(chemin)
-        if "joueur" not in d.columns:
-            raise ValueError("joueurs.csv sans colonne 'joueur'.")
-        return cls(etiquette, d[d.joueur == etiquette], nom)
+    def depuis_csv(cls, chemin_csv: str) -> "SuiviJoueurs":
+        df = pd.read_csv(chemin_csv)
+        if df.empty:
+            return cls([])
+        liste = [Joueur(nom, grp) for nom, grp in df.groupby("joueur")]
+        return cls(liste)
 
-    @classmethod
-    def paire_depuis_csv(cls, chemin, noms=None):
-        """{"A": Joueur, "B": Joueur} ; noms = {"A": "...", "B": "..."} (optionnel)."""
-        noms = noms or {}
-        return {e: cls.depuis_csv(chemin, e, noms.get(e)) for e in ("A", "B")}
-
-    def __len__(self):
-        return len(self.df)
-
-    def __repr__(self):
-        nom = f" ({self.nom})" if self.nom else ""
-        return f"Joueur {self.etiquette}{nom} : {len(self)} images"
-
-    # ---- accès --------------------------------------------------------------------
-    @property
-    def frames(self):
-        return self.df.frame_csv.values.astype(int)
-
-    def _ligne(self, frame, fenetre=0):
-        """Ligne la plus proche dans le temps (à ± fenetre images), ou None."""
-        frame = int(frame)
-        for ecart in range(0, fenetre + 1):
-            for f in (frame - ecart, frame + ecart):
-                if f in self._index:
-                    return self.df.iloc[self._index[f]]
+    def par_camp(self, camp: str) -> Joueur | None:
+        for j in self.joueurs:
+            if j.camp == camp:
+                return j
         return None
 
-    def est_visible(self, frame, fenetre=0):
-        return self._ligne(frame, fenetre) is not None
-
-    def position_m(self, frame, fenetre=0):
-        """(x, y) des pieds en mètres sur le plan du court, ou None."""
-        r = self._ligne(frame, fenetre)
-        return None if r is None else (float(r.x_m), float(r.y_m))
-
-    def boite(self, frame, fenetre=0):
-        """(x1, y1, x2, y2) en pixels, ou None (aussi None si le CSV n'a pas les boîtes)."""
-        r = self._ligne(frame, fenetre)
-        if r is None or "x1" not in self.df.columns:
-            return None
-        return (float(r.x1), float(r.y1), float(r.x2), float(r.y2))
-
-    def hauteur(self, frame, fenetre=0):
-        b = self.boite(frame, fenetre)
-        return None if b is None else b[3] - b[1]
-
-    # ---- mesures --------------------------------------------------------------------
-    
-    def distance_a(self, pos_m, frame, fenetre=2):
-        """Plus petite distance (m) entre les pieds du joueur et pos_m, sur frame ± fenetre. None si absent."""
-        meilleure = None
-        for f in range(int(frame) - fenetre, int(frame) + fenetre + 1):
-            p = self.position_m(f)
-            if p is None:
+    def serveur_probable(self, frame_toss: float, x_px: float, y_px: float, camp: str | None = None, tol: int = 6):
+        candidats = [j for j in self.joueurs if camp is None or j.camp == camp] or self.joueurs
+        meilleur = None
+        for j in candidats:
+            pos = j.position_a(frame_toss, tol=tol)
+            if pos is None:
                 continue
-            d = float(np.hypot(p[0] - pos_m[0], p[1] - pos_m[1]))
-            meilleure = d if meilleure is None else min(meilleure, d)
-        return meilleure
-
-    def couverture(self, debut, fin, pas=1):
-        """Part des images range(debut, fin, pas) où le joueur est présent."""
-        attendues = list(range(int(debut), int(fin), int(pas)))
-        if not attendues:
-            return 0.0
-        return sum(1 for f in attendues if f in self._index) / len(attendues)
-
-    def pas_max_m(self, ecart_images=2):
-        """Plus grand déplacement (m) entre deux images analysées consécutives (ecart_images = pas de l'analyse).
-        Une valeur > 1,5 m signale souvent une personne confondue avec le joueur."""
-        s = self.df
-        if len(s) < 2:
-            return 0.0
-        ecart = s.frame_csv.diff().values[1:]
-        pas = np.hypot(np.diff(s.x_m.values), np.diff(s.y_m.values))
-        pas = pas[ecart == ecart_images]
-        return float(pas.max()) if len(pas) else 0.0
-
-    def hauteur_mediane(self):
-        if "y1" not in self.df.columns:
-            return None
-        return float((self.df.y2 - self.df.y1).median())
-
-    def cote_dominant(self):
-        """"proche" ou "lointain" selon la position médiane du joueur."""
-        return "proche" if float(self.df.y_m.median()) >= Y_FILET else "lointain"
-
-    def resume(self):
-        return {"etiquette": self.etiquette, "images": len(self), "cote": self.cote_dominant() if len(self) else None,
-                "pas_max_m": round(self.pas_max_m(), 2), "hauteur_mediane_px": self.hauteur_mediane()}
+            dist = float(np.hypot(pos["cx_px"] - x_px, pos["cy_px"] - y_px))
+            if meilleur is None or dist < meilleur[0]:
+                meilleur = (dist, j, pos)
+        return meilleur[1:] if meilleur else (None, None)

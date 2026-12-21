@@ -1,0 +1,15 @@
+{
+  "job_id": "1e0855b3592748ddae7356c0dc7330f7",
+  "state": "running",
+  "progress": 15,
+  "step": "GPU indisponible : détection sur CPU local",
+  "error": null,
+  "updated_at": "2026-12-20T20:52:53",
+  "video": {
+    "fps": 30.0,
+    "frames": 3461,
+    "width": 1920,
+    "height": 1080,
+    "duree_s": 115.4
+  }
+}

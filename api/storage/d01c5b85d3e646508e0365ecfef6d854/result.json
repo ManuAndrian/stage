@@ -1,0 +1,53 @@
+{
+  "sets": [
+    {
+      "set_number": 1,
+      "player_a_games": 0,
+      "player_b_games": 0
+    }
+  ],
+  "jeux": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "server_id": "A",
+      "is_tie_break": false,
+      "player_a_points": 1,
+      "player_b_points": 1,
+      "winner_id": null,
+      "final_score_a": "15",
+      "final_score_b": "15"
+    }
+  ],
+  "points": [
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 1,
+      "winner_id": "B",
+      "score_a": "0",
+      "score_b": "15",
+      "reason": "balle dehors",
+      "frame_index": 908
+    },
+    {
+      "set_number": 1,
+      "game_number": 1,
+      "point_number": 2,
+      "winner_id": "A",
+      "score_a": "15",
+      "score_b": "15",
+      "reason": "double rebond (second contact amorti)",
+      "frame_index": 1006
+    }
+  ],
+  "winner_id": null,
+  "status": "in_progress",
+  "alertes": [],
+  "points_indetermines": [],
+  "serveur_initial": "A",
+  "fps": 30.0,
+  "nb_evenements": 49,
+  "nb_services": 4,
+  "match_id": 13
+}
